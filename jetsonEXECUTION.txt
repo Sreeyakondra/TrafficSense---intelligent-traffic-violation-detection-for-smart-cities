@@ -1,0 +1,115 @@
+# Jetson Nano Deployment & Execution Guide
+
+This guide ensures a smooth setup of the Traffic Violation Detection System on an NVIDIA Jetson Nano.
+
+## A. Hardware & OS Prerequisites
+- **Device**: NVIDIA Jetson Nano (4GB or 2GB model)
+- **OS**: NVIDIA JetPack 4.6 (preferred) or newer.
+    - Check version: `cat /etc/nv_tegra_release`
+- **Internet**: Required for downloading dependencies and models.
+- **Power**: Use a 5V/4A barrel jack power supply for stable high-performance.
+
+## B. One-Time System Setup
+Run these commands on the Jetson Nano terminal to prepare the environment:
+
+1. **Update System**
+   ```bash
+   sudo apt-get update
+   sudo apt-get upgrade -y
+   sudo apt-get install python3-pip libopenblas-base libopenmpi-dev google-perftools -y
+   ```
+
+2. **Verify Python & CUDA**
+   ```bash
+   python3 --version  # Should be 3.6+
+   nvcc --version     # Should show Cuda compilation tools
+   ```
+
+3. **Install PyTorch & Torchvision (CRITICAL)**
+   **Do NOT use pip install torch.** You must install the Jetson-compatible wheels provided by NVIDIA.
+   
+   - Go to the [NVIDIA PyTorch for Jetson forum](https://forums.developer.nvidia.com/t/pytorch-for-jetson/72048) and download the wheel matching your JetPack version.
+   - Example (for JetPack 4.6):
+     ```bash
+     wget https://nvidia.box.com/shared/static/fjtbno0vpo676a25cgvuqc1wty0fkkg6.whl -O torch-1.10.0-cp36-cp36m-linux_aarch64.whl
+     pip3 install torch-1.10.0-cp36-cp36m-linux_aarch64.whl
+     ```
+   - Install torchvision (compile from source matching pytorch version):
+     ```bash
+     sudo apt-get install libjpeg-dev zlib1g-dev -y
+     git clone --branch v0.11.1 https://github.com/pytorch/vision torchvision
+     cd torchvision
+     python3 setup.py install --user
+     cd ..
+     ```
+
+## C. Project Setup
+
+1. **Clone the Repository**
+   ```bash
+   git clone <repo_url>
+   cd <repo_directory>
+   ```
+
+2. **Install Python Dependencies**
+   Use the specific Jetson requirements file (excludes torch to prevent overwriting).
+   ```bash
+   pip3 install -r requirements_jetson.txt
+   ```
+
+## D. Mandatory Config Changes
+You MUST edit `src/utils/config.py` to enable GPU acceleration.
+
+Open the file:
+```bash
+nano src/utils/config.py
+```
+
+Change the following variables:
+
+1. **Enable GPU**:
+   Change: `DEVICE = "cpu"`
+   To:     `DEVICE = "cuda"`
+
+2. **Optimize Performance** (Recommended):
+   Change: `TARGET_FPS = 15`  -> `TARGET_FPS = 10`
+   Change: `MAX_FRAME_QUEUE_SIZE = 100` -> `MAX_FRAME_QUEUE_SIZE = 30`
+   Change: `FRAME_WIDTH = 640`, `FRAME_HEIGHT = 480`
+
+**Save and Exit**: Press `Ctrl+O`, `Enter`, then `Ctrl+X`.
+
+## E. Running the Application
+
+Start the system:
+```bash
+python3 main.py
+```
+
+**Expected Output:**
+You should see logs indicating CUDA usage:
+```
+INFO:src.utils.config:Compute Device: cuda
+INFO:src.detection.yolo_detector:Loading YOLO model: yolo11n.pt on device: cuda
+INFO:src.detection.yolo_detector:CUDA device requested. Model will be moved to GPU...
+```
+
+## F. Troubleshooting
+
+### 1. "CUDA not available" / Model runs on CPU
+- **Cause**: PyTorch was installed via `pip install torch` instead of the NVIDIA wheel, or `config.py` still has `DEVICE = "cpu"`.
+- **Fix**: Uninstall torch (`pip3 uninstall torch`) and re-install the NVIDIA wheel. Check `config.py`.
+
+### 2. High Latency / Lag
+- **Cause**: Detection is slower than camera input.
+- **Fix**:
+    - Reduce `TARGET_FPS` in `config.py`.
+    - Reduce `MAX_FRAME_QUEUE_SIZE`.
+    - Ensure you are using `yolo11n.pt` (Nano model).
+
+### 3. "Illegal Instruction" (Core Dump)
+- **Cause**: numpy version mismatch or unsupported instruction set.
+- **Fix**: `export OPENBLAS_CORETYPE=ARMV8` before running python.
+
+### 4. RTSP Connection Fails
+- **Cause**: Network issue or high-bandwidth stream.
+- **Fix**: Use a lower resolution substream from your IP camera (usually channel 102 or similar).

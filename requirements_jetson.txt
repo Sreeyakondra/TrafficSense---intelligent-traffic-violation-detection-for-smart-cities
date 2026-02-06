@@ -1,0 +1,8 @@
+# Jetson Nano Requirements
+# NOTE: PyTorch and Torchvision must be installed manually using NVIDIA JetPack wheels.
+# Do NOT install them from pip if you want GPU support on Jetson.
+
+opencv-python
+numpy
+ultralytics
+# Add any other specific dependencies here, e.g. paho-mqtt
