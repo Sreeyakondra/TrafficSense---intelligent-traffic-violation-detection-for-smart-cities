@@ -19,7 +19,7 @@ except ValueError:
 RTSP_URL = os.getenv("RTSP_URL", "rtsp://192.0.0.4:8080/h264_ulaw.sdp")#this rtsp link can change do changes acordingly
 
 # For Video File
-VIDEO_PATH = os.getenv("VIDEO_PATH", "/Users/shero/Desktop/Major project ag/test videos/1643-148614430_small.mp4")
+VIDEO_PATH = os.getenv("VIDEO_PATH", "/Users/shero/Desktop/Major project ag/test videos/14985169_1920_1080_25fps.mp4")
 
 # Frame Rate Control
 TARGET_FPS = int(os.getenv("TARGET_FPS", 15))
