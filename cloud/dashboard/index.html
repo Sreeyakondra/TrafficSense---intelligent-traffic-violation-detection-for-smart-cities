@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TrafficSense Dashboard</title>
+  <link rel="stylesheet" href="style.css" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+
+<body>
+  <div class="dashboard-container">
+    <header>
+      <h1>TrafficSense Monitoring Dashboard</h1>
+      <div id="status-banner" class="status-indicator">
+        <span id="status-dot" class="dot"></span>
+        <span id="status-text">Live Status</span>
+      </div>
+    </header>
+
+    <main>
+      <section class="stats-grid">
+        <div class="stat-card">
+          <h3>Total Violations</h3>
+          <p id="total-violations" class="stat-value">--</p>
+        </div>
+        <div class="stat-card">
+          <h3>Helmet Violations</h3>
+          <p id="helmet-violations" class="stat-value">--</p>
+        </div>
+        <div class="stat-card">
+          <h3>Violations Today</h3>
+          <p id="violations-today" class="stat-value">--</p>
+        </div>
+      </section>
+
+      <section class="charts-section">
+        <div class="chart-card">
+          <h2>Violation Types</h2>
+          <div class="canvas-container">
+            <canvas id="violation-pie-chart"></canvas>
+          </div>
+        </div>
+        <div class="chart-card">
+          <h2>Vehicle Types</h2>
+          <div class="canvas-container">
+            <canvas id="vehicle-bar-chart"></canvas>
+          </div>
+        </div>
+        <div class="chart-card time-chart-card">
+          <h2>Violations Over Time</h2>
+          <div class="canvas-container">
+            <canvas id="time-line-chart"></canvas>
+          </div>
+        </div>
+      </section>
+
+      <section class="table-section">
+        <h2>Recent Violations</h2>
+        <div class="table-container">
+          <table id="violations-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Timestamp</th>
+                <th>Violation Type</th>
+                <th>Vehicle Type</th>
+                <th>Evidence</th>
+              </tr>
+            </thead>
+            <tbody>
+              <!-- Data injected here via JS -->
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script src="script.js"></script>
+</body>
+
+</html>
