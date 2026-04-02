@@ -17,129 +17,51 @@ import hashlib
 
 logger = setup_logger(__name__)
 
-class SimpleTracker:
+class TemporalViolationTracker:
     def __init__(self):
-        self.tracks = {}  # id -> {'box': box, 'history': collections.deque(maxlen=N)}
-        self.next_id = 0
+        self.tracks = {}  # id -> {'history': collections.deque(maxlen=N), 'violation_logged': bool}
         self.max_history = config.HELMET_HISTORY_FRAMES
 
-    def update(self, detections):
-        """
-        Updates tracks with new detections.
-        Simple centroid tracking.
-        """
-        # detections: list of {'box': [x1, y1, x2, y2], ...}
-        # Return detections with 'id' added
-        
-        updated_detections = []
-        
-        # Calculate centers
-        centers = []
-        for det in detections:
-            box = det['box']
-            cx = (box[0] + box[2]) / 2
-            cy = (box[1] + box[3]) / 2
-            centers.append((cx, cy))
-            
-        # Match to existing tracks
-        used_tracks = set()
-        matched_dict = {} # det_idx -> track_id
-        
-        if self.tracks and centers:
-            track_ids = list(self.tracks.keys())
-            track_centers = []
-            for tid in track_ids:
-                box = self.tracks[tid]['box']
-                tcx = (box[0] + box[2]) / 2
-                tcy = (box[1] + box[3]) / 2
-                track_centers.append((tcx, tcy))
-                
-            # Simple distance matrix
-            dists = np.zeros((len(centers), len(track_centers)))
-            for i, c in enumerate(centers):
-                for j, tc in enumerate(track_centers):
-                    dists[i, j] = np.sqrt((c[0]-tc[0])**2 + (c[1]-tc[1])**2)
-            
-            # Greedy assignment
-            # Threshold for matching (e.g., 50 pixels)
-            MATCH_DIST = 100 
-            
-            # Flatten and sort
-            valid_matches = []
-            rows, cols = dists.shape
-            for i in range(rows):
-                for j in range(cols):
-                    if dists[i, j] < MATCH_DIST:
-                        valid_matches.append((dists[i, j], i, j))
-            
-            valid_matches.sort(key=lambda x: x[0])
-            
-            used_detections = set()
-            used_track_indices = set()
-            
-            for d, det_idx, track_idx in valid_matches:
-                if det_idx in used_detections or track_idx in used_track_indices:
-                    continue
-                    
-                tid = track_ids[track_idx]
-                matched_dict[det_idx] = tid
-                used_detections.add(det_idx)
-                used_track_indices.add(track_idx)
-                used_tracks.add(tid)
-        
-        # Prepare result
-        for i, det in enumerate(detections):
-            if i in matched_dict:
-                tid = matched_dict[i]
-                # Update track
-                self.tracks[tid]['box'] = det['box']
-                # Missing updates (history) handled later or kept
-            else:
-                # New track
-                tid = self.next_id
-                self.next_id += 1
-                self.tracks[tid] = {'box': det['box'], 'history': []}
-                
-            det['id'] = tid
-            updated_detections.append(det)
-            
-        # Remove old tracks (simple logic: if not updated this frame, remove? 
-        # Or keep for checking missing frames. 
-        # For this requirement "Short history", we need to know if helmet WAS missing.
-        # If person is lost, history is lost.
-        # We'll remove tracks not seen in X frames to keep memory low, 
-        # but for simplicity, remove logic:
-        # If track not used in this update, remove it immediately (strict)
-        # or keep with 'missing' counter.
-        # Let's remove immediately for simplicity of the prompt's scope.
-        # Except we want to avoid flickering ID.
-        # I'll enable strict remove for now.)
-        
-        current_ids = set(d['id'] for d in updated_detections)
-        msg_keys = [k for k in self.tracks.keys() if k not in current_ids]
-        for k in msg_keys:
-            del self.tracks[k]
-            
-        return updated_detections
+    def get_or_create_track(self, tid):
+        if tid not in self.tracks:
+            self.tracks[tid] = {'history': [], 'violation_logged': False}
+        return self.tracks[tid]
 
-    def update_history(self, pid, has_helmet):
-        if pid in self.tracks:
-            history = self.tracks[pid]['history']
-            history.append(has_helmet)
-            if len(history) > self.max_history:
-                history.pop(0)
+    def update_history(self, tid, has_helmet):
+        if tid is None:
+            return
+        track = self.get_or_create_track(tid)
+        history = track['history']
+        history.append(has_helmet)
+        if len(history) > self.max_history:
+            history.pop(0)
                 
-    def check_violation(self, pid):
-        if pid in self.tracks:
-            history = self.tracks[pid]['history']
-            # Violation if helmet missing in ALL tracked frames? 
-            # "Helmet violation should be flagged ONLY if helmet is missing in all N frames"
-            # N = max_history (5)
-            # So if we have 5 frames and ALL are False => Violation.
-            if len(history) >= self.max_history:
-                if not any(history): # All False
-                    return True
+    def check_violation(self, tid):
+        if tid is None:
+            return False
+            
+        track = self.get_or_create_track(tid)
+        if track.get('violation_logged', False):
+            return True # Already logged, keep the status as red/violation
+            
+        history = track['history']
+        # Only confirm violation if we have enough history and at least 4 out of 5 frames show NO helmet
+        if len(history) >= self.max_history:
+            if history.count(False) >= 4:
+                return True
         return False
+        
+    def mark_violation_logged(self, tid):
+        if tid is not None:
+            track = self.get_or_create_track(tid)
+            track['violation_logged'] = True
+            
+    def is_violation_logged(self, tid):
+        if tid is None:
+            return False
+        track = self.get_or_create_track(tid)
+        return track.get('violation_logged', False)
+
 
 def main():
     logger.info("Starting Traffic Violation Detection System...")
@@ -165,10 +87,10 @@ def main():
         return
         
     logger.info("Initializing Helmet Detector...")
-    helmet_detector = HelmetDetector() # Use placeholder
+    helmet_detector = HelmetDetector(model_path=config.HELMET_MODEL_PATH)
 
-    # Tracker
-    person_tracker = SimpleTracker()
+    # Tracker for holding history across ByteTrack identities
+    temporal_tracker = TemporalViolationTracker()
 
     # Storage Handler
     try:
@@ -185,7 +107,7 @@ def main():
 
     # Heartbeat
     from src.mqtt.heartbeat import HeartbeatThread
-    heartbeat_thread = HeartbeatThread(publisher=mqtt_publisher)
+    heartbeat_thread = HeartbeatThread(publisher=mqtt_publisher, device_id=config.CAMERA_ID)
     heartbeat_thread.start()
 
     # Violation Cooldown Tracker
@@ -208,15 +130,12 @@ def main():
             # Run Object Detection
             detections = detector.detect(frame)
             
-            # Separate persons for tracking
+            # Separate persons
             person_detections = [d for d in detections if d['class_name'] == 'person']
             other_detections = [d for d in detections if d['class_name'] != 'person']
             
-            # Track persons to get IDs
-            tracked_persons = person_tracker.update(person_detections)
-            
-            # Combine for association
-            all_detections = tracked_persons + other_detections
+            # Combine for association (Since YOLO ByteTrack gives an ID we don't need a separate tracker update loop here)
+            all_detections = person_detections + other_detections
             
             # Associate
             associations = associate_persons_to_bikes(all_detections)
@@ -233,156 +152,148 @@ def main():
                 cv2.putText(frame, "Motorcycle", (bx1, by1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 0, 0), 2)
                 
                 # Process Rider
+                rid = None
+                is_rider_violating = False
+                has_helmet_rider = None
                 if rider:
                     rx1, ry1, rx2, ry2 = rider['box']
                     rid = rider['id']
                     
-                    # Ensure person box is within frame for cropping
-                    # (Handled in helmet detector but good to verify box valid)
+                    has_helmet_rider, conf = helmet_detector.detect_helmet(frame, rider['box'])
+                    logger.info("Rider %s helmet detection → status=%s, conf=%.2f", rid, has_helmet_rider, conf)
+                    # detect_helmet() always returns bool (never None) — guard kept as safety net
+                    if has_helmet_rider is not None:
+                        temporal_tracker.update_history(rid, has_helmet_rider)
                     
-                    # Detect Helmet
-                    has_helmet, conf = helmet_detector.detect_helmet(frame, rider['box'])
+                    is_rider_violating = temporal_tracker.check_violation(rid)
                     
-                    # Update History
-                    # We treat None/Unknown as "True" (Helmet present) to be safe? 
-                    # OR we just skip update.
-                    # Prompt: "detect_helmet -> True/False/Unknown"
-                    # "Flag violation ONLY if helmet missing in all N frames"
-                    # If Unknown, we probably shouldn't count it as missing.
-                    if has_helmet is not None:
-                         person_tracker.update_history(rid, has_helmet)
-                    
-                    # Check Violation
-                    is_violation = person_tracker.check_violation(rid)
-                    
-                    # Visuals
-                    color = (0, 0, 255) if is_violation else (0, 255, 0)
-                    status_text = "No Helmet" if is_violation else "Helmet"
-                    if not is_violation and has_helmet is False:
-                        status_text = "Checking..." # Not confirmed violation yet
-                        color = (0, 165, 255) # Orange
+                    color = (0, 0, 255) if is_rider_violating else (0, 255, 0)
+                    status_text = "No Helmet" if is_rider_violating else "Helmet"
+                    if not is_rider_violating and has_helmet_rider is False:
+                        status_text = "Checking..."
+                        color = (0, 165, 255)
                     
                     cv2.rectangle(frame, (rx1, ry1), (rx2, ry2), color, 2)
-                    label = f"Rider {rid} | {status_text}"
+                    label = f"Rider {rid if rid else 'N/A'} | {status_text}"
                     cv2.putText(frame, label, (rx1, ry1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
-                    
-                    if is_violation:
-                        # Check Cooldown
-                        current_time = time.time()
-                        last_logged = violation_cooldowns.get((rid, 'helmet_violation'), 0)
-                        
-                        if current_time - last_logged > config.VIOLATION_COOLDOWN_SECONDS:
-                             # Use UTC for standard timestamps
-                             utc_now = datetime.now(timezone.utc)
-                             ts_str = utc_now.strftime("%Y%m%d_%H%M%S")
-                             evidence_id = f"EV_{ts_str}_{rid}"
-                             
-                             # Capture Evidence Frame
-                             evidence_path = f"data/evidence/{evidence_id}.jpg"
-                             cv2.imwrite(evidence_path, frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
-                             logger.info(f"Evidence frame captured and saved locally: {evidence_path}")
-                             
-                             # Generate Evidence Hash
-                             evidence_hash = ""
-                             with open(evidence_path, "rb") as f:
-                                 file_bytes = f.read()
-                                 evidence_hash = hashlib.sha256(file_bytes).hexdigest()
-                             
-                             logger.info("Evidence hash generated")
-                             
-                             # Log to DB FIRST to get the edge_id
-                             violation_data = {
-                                 'timestamp': utc_now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                                 'violation_type': VIOLATION_TYPES['NO_HELMET'],
-                                 'vehicle_type': 'Motorcycle',
-                                 'rider_helmet': False,
-                                 'pillion_helmet': None, # Not checking pillion here
-                                 'snapshot_path': None, # Not implemented yet
-                                 'evidence_id': evidence_id,
-                                 'track_id': rid,
-                                 'camera_id': config.CAMERA_ID,
-                                 'evidence_hash': evidence_hash
-                             }
-                             edge_id = sqlite_handler.log_violation(violation_data)
-                             
-                             # Trigger Background Upload WITH edge_id
-                             upload_evidence_background(evidence_id, evidence_path, edge_id)
-                             logger.info(f"Uploading evidence to cloud")
-                        else:
-                             logger.debug(f"Violation for Rider {rid} skipped due to cooldown.")
-                        
-                        logger.info(f"VIOLATION CONFIRMED: Rider {rid}")
-                        logger.info(f"Camera: {config.CAMERA_ID}")
+
 
 
                 # Process Pillion
+                pid = None
+                is_pillion_violating = False
+                has_helmet_pillion = None
                 if pillion:
                     px1, py1, px2, py2 = pillion['box']
                     pid = pillion['id']
                     
-                    has_helmet_p, conf_p = helmet_detector.detect_helmet(frame, pillion['box'])
-                    
-                    if has_helmet_p is not None:
-                        person_tracker.update_history(pid, has_helmet_p)
+                    has_helmet_pillion, conf_p = helmet_detector.detect_helmet(frame, pillion['box'])
+                    logger.info("Pillion %s helmet detection → status=%s, conf=%.2f", pid, has_helmet_pillion, conf_p)
+                    # detect_helmet() always returns bool (never None) — guard kept as safety net
+                    if has_helmet_pillion is not None:
+                        temporal_tracker.update_history(pid, has_helmet_pillion)
                         
-                    is_violation_p = person_tracker.check_violation(pid)
+                    is_pillion_violating = temporal_tracker.check_violation(pid)
                     
-                    color_p = (0, 0, 255) if is_violation_p else (0, 255, 0)
-                    status_text_p = "No Helmet" if is_violation_p else "Helmet"
-                    if not is_violation_p and has_helmet_p is False:
+                    color_p = (0, 0, 255) if is_pillion_violating else (0, 255, 0)
+                    status_text_p = "No Helmet" if is_pillion_violating else "Helmet"
+                    if not is_pillion_violating and has_helmet_pillion is False:
                         status_text_p = "Checking..." 
                         color_p = (0, 165, 255)
 
                     cv2.rectangle(frame, (px1, py1), (px2, py2), color_p, 2)
-                    label_p = f"Pillion {pid} | {status_text_p}"
+                    label_p = f"Pillion {pid if pid else 'N/A'} | {status_text_p}"
                     cv2.putText(frame, label_p, (px1, py1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color_p, 2)
+
+                # Combined Motorcycle Violation Logic (Separated into Rider / Pillion)
+                bike_id = bike.get('id')
+                
+                # Check Rider Violation
+                if is_rider_violating:
+                    v_type_rider = VIOLATION_TYPES['RIDER_NO_HELMET']
+                    primary_track_id_rider = rid if rid is not None else bike_id
                     
-                    if is_violation_p:
-                        # Check Cooldown
-                        current_time = time.time()
-                        last_logged = violation_cooldowns.get((pid, 'helmet_violation_pillion'), 0)
+                    # Cooldown check
+                    cooldown_key = (primary_track_id_rider, v_type_rider)
+                    last_logged_time = violation_cooldowns.get(cooldown_key, 0)
+                    current_time = time.time()
+                    
+                    if current_time - last_logged_time > config.VIOLATION_COOLDOWN_SECONDS:
+                        # Prepare to log
+                        ts_str = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+                        evidence_id = f"EV_{ts_str}_{primary_track_id_rider}_R"
+                        evidence_path = f"data/evidence/{evidence_id}.jpg"
                         
-                        if current_time - last_logged > config.VIOLATION_COOLDOWN_SECONDS:
-                             utc_now = datetime.now(timezone.utc)
-                             ts_str = utc_now.strftime("%Y%m%d_%H%M%S")
-                             evidence_id = f"EV_{ts_str}_{pid}"
-                             
-                             # Capture Evidence Frame
-                             evidence_path = f"data/evidence/{evidence_id}.jpg"
-                             cv2.imwrite(evidence_path, frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
-                             logger.info(f"Evidence frame captured and saved locally: {evidence_path}")
-                             
-                             # Generate Evidence Hash
-                             evidence_hash = ""
-                             with open(evidence_path, "rb") as f:
-                                 file_bytes = f.read()
-                                 evidence_hash = hashlib.sha256(file_bytes).hexdigest()
-                             
-                             logger.info("Evidence hash generated")
-                             
-                             # Log to DB FIRST to get the edge_id
-                             violation_data = {
-                                 'timestamp': utc_now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                                 'violation_type': VIOLATION_TYPES['NO_HELMET_PILLION'],
-                                 'vehicle_type': 'Motorcycle',
-                                 'rider_helmet': None, # Not checking rider here
-                                 'pillion_helmet': False,
-                                 'snapshot_path': None,
-                                 'evidence_id': evidence_id,
-                                 'track_id': pid,
-                                 'camera_id': config.CAMERA_ID,
-                                 'evidence_hash': evidence_hash
-                             }
-                             edge_id = sqlite_handler.log_violation(violation_data)
+                        # Write the frame and immediately hash it BEFORE database log
+                        cv2.imwrite(evidence_path, frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+                        with open(evidence_path, "rb") as f:
+                            evidence_hash = hashlib.sha256(f.read()).hexdigest()
+                        
+                        violation_data = {
+                            'violation_type': v_type_rider,
+                            'vehicle_type': 'Motorcycle',
+                            'rider_helmet': has_helmet_rider,
+                            'pillion_helmet': False, # Not relevant for this specific violation
+                            'snapshot_path': None,
+                            'evidence_id': evidence_id,
+                            'track_id': primary_track_id_rider,
+                            'camera_id': config.CAMERA_ID,
+                            'evidence_hash': evidence_hash
+                        }
+                        
+                        edge_id = sqlite_handler.log_violation(violation_data)
+                        if edge_id:
+                            temporal_tracker.mark_violation_logged(rid)
+                            violation_cooldowns[cooldown_key] = current_time
+                            
+                            upload_evidence_background(evidence_id, evidence_path, edge_id, evidence_hash)
+                            logger.info(f"Violation confirmed | {v_type_rider} | track_id={primary_track_id_rider}")
+                    else:
+                        logger.debug(f"Duplicate violation suppressed | {v_type_rider} | track_id={primary_track_id_rider}")
+                        
 
-                             # Trigger Background Upload WITH edge_id
-                             upload_evidence_background(evidence_id, evidence_path, edge_id)
-                             logger.info(f"Uploading evidence to cloud")
-                        else:
-                             logger.debug(f"Violation for Pillion {pid} skipped due to cooldown.")
-
-                        logger.info(f"VIOLATION CONFIRMED: Pillion {pid}")
-                        logger.info(f"Camera: {config.CAMERA_ID}")
+                # Check Pillion Violation
+                if is_pillion_violating:
+                    v_type_pillion = VIOLATION_TYPES['PILLION_NO_HELMET']
+                    primary_track_id_pillion = pid if pid is not None else bike_id
+                    
+                    # Cooldown check
+                    cooldown_key = (primary_track_id_pillion, v_type_pillion)
+                    last_logged_time = violation_cooldowns.get(cooldown_key, 0)
+                    current_time = time.time()
+                    
+                    if current_time - last_logged_time > config.VIOLATION_COOLDOWN_SECONDS:
+                        # Prepare to log
+                        ts_str = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+                        evidence_id = f"EV_{ts_str}_{primary_track_id_pillion}_P"
+                        evidence_path = f"data/evidence/{evidence_id}.jpg"
+                        
+                        # Write the frame and immediately hash it BEFORE database log
+                        cv2.imwrite(evidence_path, frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+                        with open(evidence_path, "rb") as f:
+                            evidence_hash = hashlib.sha256(f.read()).hexdigest()
+                        
+                        violation_data = {
+                            'violation_type': v_type_pillion,
+                            'vehicle_type': 'Motorcycle',
+                            'rider_helmet': False, # Not relevant
+                            'pillion_helmet': has_helmet_pillion,
+                            'snapshot_path': None,
+                            'evidence_id': evidence_id,
+                            'track_id': primary_track_id_pillion,
+                            'camera_id': config.CAMERA_ID,
+                            'evidence_hash': evidence_hash
+                        }
+                        
+                        edge_id = sqlite_handler.log_violation(violation_data)
+                        if edge_id:
+                            temporal_tracker.mark_violation_logged(pid)
+                            violation_cooldowns[cooldown_key] = current_time
+                            
+                            upload_evidence_background(evidence_id, evidence_path, edge_id, evidence_hash)
+                            logger.info(f"Violation confirmed | {v_type_pillion} | track_id={primary_track_id_pillion}")
+                    else:
+                        logger.debug(f"Duplicate violation suppressed | {v_type_pillion} | track_id={primary_track_id_pillion}")
 
 
             # Display the frame

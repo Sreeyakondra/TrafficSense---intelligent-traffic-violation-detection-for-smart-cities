@@ -1,18 +1,29 @@
-.DS_Store
+# Python
 __pycache__/
-.ipynb_checkpoints/
-.env
+*.pyc
+*.pyo
+*.pyd
+.Python
+env/
 venv/
+pip-log.txt
+pip-delete-this-directory.txt
 
-data/
-datasets/
-*.pt
-*.h5
-*.ckpt
+# Environment variables
+.env
 
+# Logs and databases
 logs/
-runs/
+*.log
+data/violations.db
+cloud/data/*.db
+data/evidence/*
 
-.vscode/
-.idea/
+# System Files
+.DS_Store
+Thumbs.db
 
+# Any temporary or debug scripts
+test_*.py
+debug_*.py
+temp/

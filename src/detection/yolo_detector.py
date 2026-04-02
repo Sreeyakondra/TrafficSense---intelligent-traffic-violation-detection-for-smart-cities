@@ -45,7 +45,7 @@ class YOLODetector:
 
     def detect(self, frame):
         """
-        Runs object detection on the frame.
+        Runs object detection and tracking on the frame using ByteTrack.
         
         Args:
             frame: Input image (numpy array).
@@ -56,19 +56,25 @@ class YOLODetector:
                 - class_name (str)
                 - confidence (float)
                 - box (list): [x1, y1, x2, y2]
+                - id (int): Tracking ID from ByteTrack (or None if not assigned)
         """
         if self.model is None:
             return []
 
-        # Run inference
-        # stream=True returns a generator, but for single frame it's fine.
-        # verbose=False suppresses per-frame print output
-        # Pass device config explicitly ("cpu" or "cuda") or index (0, 1)
-        results = self.model(frame, conf=self.conf_threshold, classes=self.classes, device=self.device, verbose=False)
+        # Run inference with tracking
+        # persist=True keeps tracking history across frames
+        results = self.model.track(
+            frame, 
+            conf=self.conf_threshold, 
+            classes=self.classes, 
+            device=self.device, 
+            verbose=False,
+            persist=True,               # Crucial for persistent tracking
+            tracker="bytetrack.yaml"    # Use ByteTrack
+        )
         
         detections = []
         
-        # Determine how to extract results. Ultralytics usually returns a list of Result objects.
         for result in results:
             boxes = result.boxes
             for box in boxes:
@@ -78,11 +84,16 @@ class YOLODetector:
                 cls_id = int(box.cls[0])
                 cls_name = result.names[cls_id]
                 
+                # Extract track ID if available
+                # Ultralytics track returns 'id' if persist=True and object is tracked
+                track_id = int(box.id[0]) if box.id is not None else None
+                
                 detections.append({
                     "class_id": cls_id,
                     "class_name": cls_name,
                     "confidence": conf,
-                    "box": [int(x1), int(y1), int(x2), int(y2)]
+                    "box": [int(x1), int(y1), int(x2), int(y2)],
+                    "id": track_id
                 })
                 
         return detections

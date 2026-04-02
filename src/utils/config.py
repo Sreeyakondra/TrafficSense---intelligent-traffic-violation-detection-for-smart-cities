@@ -59,9 +59,29 @@ DEVICE = os.getenv("DEVICE", "cpu")
 YOLO_CLASSES = [0, 2, 3, 5, 7]
 
 # Helmet Violation Detection Settings
-HELMET_CONF_THRESHOLD = float(os.getenv("HELMET_CONF_THRESHOLD", 0.5))
-HELMET_HISTORY_FRAMES = int(os.getenv("HELMET_HISTORY_FRAMES", 5)) # Number of frames to check for persistent violation
-PERSON_BIKE_DISTANCE_THRESHOLD = int(os.getenv("PERSON_BIKE_DISTANCE_THRESHOLD", 50)) # Max distance (pixels) to associate person with bike
+HELMET_CONF_THRESHOLD = float(os.getenv("HELMET_CONF_THRESHOLD", 0.3))  # YOLO inference conf floor
+HELMET_HISTORY_FRAMES = int(os.getenv("HELMET_HISTORY_FRAMES", 5))  # Frames in temporal buffer (violation needs 4/5)
+PERSON_BIKE_DISTANCE_THRESHOLD = int(os.getenv("PERSON_BIKE_DISTANCE_THRESHOLD", 50))  # Max px distance to associate person with bike
+
+# Path to the pretrained YOLOv8 helmet detection model weights.
+HELMET_MODEL_PATH = os.getenv("HELMET_MODEL_PATH", "models/helmet_detector.pt")
+
+# Fraction of the person bounding box height used as the head region crop.
+# Increased to 1.0 (full body) because testing revealed YOLOv8 model assumes full-body context,
+# and stripping torso leads to catastrophic rate of false "Helmet" confidence.
+HELMET_HEAD_RATIO = float(os.getenv("HELMET_HEAD_RATIO", 1.0))
+
+# Minimum model confidence to keep a raw detection in the scoring pool.
+# 0.25 is low intentionally — head crops from distant cameras are small.
+HELMET_VALID_CONF_MIN = float(os.getenv("HELMET_VALID_CONF_MIN", 0.25))
+
+# Minimum winning confidence to commit to a model decision.
+# Below this the frame is skipped (returns None) — NOT routed to heuristic.
+# Lowered from 0.55 → 0.40 to capture more genuine no-helmet cases.
+HELMET_DECISION_CONF_MIN = float(os.getenv("HELMET_DECISION_CONF_MIN", 0.40))
+
+# Cloud API endpoint for evidence upload
+CLOUD_API_URL = os.getenv("CLOUD_API_URL", "http://127.0.0.1:8000/upload-evidence")
 
 # Database Settings
 # Path to the SQLite database file

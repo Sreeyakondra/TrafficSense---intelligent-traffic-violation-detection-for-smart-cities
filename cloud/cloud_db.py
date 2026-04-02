@@ -1,7 +1,7 @@
 import sqlite3
 import os
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from cloud.config import CLOUD_DB_PATH
 
 logger = logging.getLogger("cloud_logger")
@@ -58,22 +58,33 @@ class CloudDBHandler:
 
                 cursor.execute('''
                     CREATE TABLE IF NOT EXISTS pending_evidence (
-                        edge_id INTEGER PRIMARY KEY,
+                        evidence_hash TEXT PRIMARY KEY,
                         evidence_id TEXT NOT NULL,
                         snapshot_path TEXT NOT NULL,
-                        evidence_hash TEXT NOT NULL,
                         created_at TEXT NOT NULL
                     )
                 ''')
 
                 cursor.execute('''
                     CREATE TABLE IF NOT EXISTS system_status (
-                        id INTEGER PRIMARY KEY,
+                        camera_id TEXT PRIMARY KEY,
                         status TEXT NOT NULL,
                         last_heartbeat REAL NOT NULL
                     )
                 ''')
-                cursor.execute("INSERT OR IGNORE INTO system_status (id, status, last_heartbeat) VALUES (1, 'OFFLINE', 0)")
+                
+                # Check column migrations for system_status
+                cursor.execute("PRAGMA table_info(system_status)")
+                columns = [info[1] for info in cursor.fetchall()]
+                if 'camera_id' not in columns:
+                    cursor.execute("DROP TABLE system_status")
+                    cursor.execute('''
+                        CREATE TABLE system_status (
+                            camera_id TEXT PRIMARY KEY,
+                            status TEXT NOT NULL,
+                            last_heartbeat REAL NOT NULL
+                        )
+                    ''')
                 conn.commit()
             logger.info(f"Cloud SQLite DB initialized at: {self.db_path}")
         except sqlite3.Error as e:
@@ -111,7 +122,7 @@ class CloudDBHandler:
                     violation_data.get('track_id'),
                     violation_data.get('camera_id'),
                     violation_data.get('evidence_hash'),
-                    datetime.now().isoformat() # Cloud received timestamp
+                    datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z') # Cloud received timezone-aware timestamp
                 ))
                 conn.commit()
                 logger.info(f"Violation stored in cloud DB. Edge ID: {violation_data.get('id')}")
@@ -120,30 +131,30 @@ class CloudDBHandler:
             logger.error(f"Failed to insert violation into cloud DB: {e}")
             return None
 
-    def link_evidence(self, edge_id, evidence_id, snapshot_path, evidence_hash):
+    def link_evidence(self, evidence_hash, evidence_id, snapshot_path):
         """
-        Links an uploaded evidence image to an existing violation record using edge_id.
+        Links an uploaded evidence image to an existing violation record using evidence_hash.
         """
         try:
             with sqlite3.connect(self.db_path) as conn:
                 cursor = conn.cursor()
                 cursor.execute('''
                     UPDATE cloud_violations 
-                    SET snapshot_path = ?, evidence_id = ?, evidence_hash = ? 
-                    WHERE edge_id = ?
-                ''', (snapshot_path, evidence_id, evidence_hash, edge_id))
+                    SET snapshot_path = ?, evidence_id = ?
+                    WHERE evidence_hash = ?
+                ''', (snapshot_path, evidence_id, evidence_hash))
                 conn.commit()
                 if cursor.rowcount > 0:
-                    logger.info(f"Evidence linked to violation edge_id: {edge_id}")
+                    logger.info(f"Evidence linked to violation using hash: {evidence_hash}")
                     return True
                 else:
-                    logger.warning(f"No violation record found for edge_id: {edge_id}")
+                    logger.warning(f"No violation record found for hash: {evidence_hash}")
                     return False
         except sqlite3.Error as e:
             logger.error(f"Failed to link evidence in cloud DB: {e}")
             return False
 
-    def store_pending_evidence(self, edge_id, evidence_id, snapshot_path, evidence_hash):
+    def store_pending_evidence(self, evidence_hash, evidence_id, snapshot_path):
         """
         Stores evidencemetadata when the violation record hasn't arrived yet.
         """
@@ -152,52 +163,51 @@ class CloudDBHandler:
                 cursor = conn.cursor()
                 cursor.execute('''
                     INSERT OR REPLACE INTO pending_evidence (
-                        edge_id, evidence_id, snapshot_path, evidence_hash, created_at
-                    ) VALUES (?, ?, ?, ?, ?)
-                ''', (edge_id, evidence_id, snapshot_path, evidence_hash, datetime.now().isoformat()))
+                        evidence_hash, evidence_id, snapshot_path, created_at
+                    ) VALUES (?, ?, ?, ?)
+                ''', (evidence_hash, evidence_id, snapshot_path, datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')))
                 conn.commit()
-                logger.info(f"Stored pending evidence for edge_id: {edge_id}")
+                logger.info(f"Stored pending evidence for hash: {evidence_hash}")
                 return True
         except sqlite3.Error as e:
             logger.error(f"Failed to store pending evidence: {e}")
             return False
 
-    def get_pending_evidence_by_edge_id(self, edge_id):
+    def get_pending_evidence_by_hash(self, evidence_hash):
         """
-        Retrieves pending evidence data if it exists for a given edge_id.
+        Retrieves pending evidence data if it exists for a given evidence_hash.
         """
         try:
             with sqlite3.connect(self.db_path) as conn:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
-                cursor.execute('SELECT * FROM pending_evidence WHERE edge_id = ?', (edge_id,))
+                cursor.execute('SELECT * FROM pending_evidence WHERE evidence_hash = ?', (evidence_hash,))
                 row = cursor.fetchone()
                 return dict(row) if row else None
         except sqlite3.Error as e:
             logger.error(f"Failed to retrieve pending evidence: {e}")
             return None
 
-    def delete_pending_evidence_by_edge_id(self, edge_id):
+    def delete_pending_evidence_by_hash(self, evidence_hash):
         """
-        Deletes a pending evidence record by edge_id.
+        Deletes a pending evidence record by evidence_hash.
         """
         try:
             with sqlite3.connect(self.db_path) as conn:
                 cursor = conn.cursor()
-                cursor.execute('DELETE FROM pending_evidence WHERE edge_id = ?', (edge_id,))
+                cursor.execute('DELETE FROM pending_evidence WHERE evidence_hash = ?', (evidence_hash,))
                 conn.commit()
         except sqlite3.Error as e:
             logger.error(f"Failed to delete pending evidence: {e}")
 
-    def update_status(self, status, last_heartbeat):
+    def update_status(self, camera_id, status, last_heartbeat):
         try:
             with sqlite3.connect(self.db_path) as conn:
                 cursor = conn.cursor()
                 cursor.execute('''
-                    UPDATE system_status 
-                    SET status = ?, last_heartbeat = ? 
-                    WHERE id = 1
-                ''', (status, last_heartbeat))
+                    INSERT OR REPLACE INTO system_status (camera_id, status, last_heartbeat)
+                    VALUES (?, ?, ?)
+                ''', (camera_id, status, last_heartbeat))
                 conn.commit()
         except sqlite3.Error as e:
             logger.error(f"Failed to update system status: {e}")
@@ -206,10 +216,11 @@ class CloudDBHandler:
         try:
             with sqlite3.connect(self.db_path) as conn:
                 cursor = conn.cursor()
-                cursor.execute('SELECT status, last_heartbeat FROM system_status WHERE id = 1')
-                row = cursor.fetchone()
-                if row:
-                    return {"status": row[0], "last_heartbeat": row[1]}
+                cursor.execute('SELECT camera_id, status, last_heartbeat FROM system_status')
+                rows = cursor.fetchall()
+                if rows:
+                    # Return all available edge statuses
+                    return [{"camera_id": row[0], "status": row[1], "last_heartbeat": row[2]} for row in rows]
         except sqlite3.Error as e:
             logger.error(f"Failed to get system status: {e}")
-        return {"status": "OFFLINE", "last_heartbeat": 0}
+        return []

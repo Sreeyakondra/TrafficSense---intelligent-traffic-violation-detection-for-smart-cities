@@ -1,8 +1,10 @@
 import sqlite3
 import os
+import time
 from datetime import datetime, timezone
 from src.utils.logger import setup_logger
 from src.utils.constants import VIOLATION_TYPES
+from src.utils import config
 
 logger = setup_logger(__name__)
 
@@ -15,6 +17,8 @@ class SQLiteHandler:
             db_path (str): Path to the SQLite database file.
         """
         self.db_path = db_path
+        self.active_violations = {}
+        self.cooldown_seconds = config.VIOLATION_COOLDOWN_SECONDS
         self._initialize_db()
 
     def _initialize_db(self):
@@ -96,6 +100,19 @@ class SQLiteHandler:
         if violation_type not in VIOLATION_TYPES.values():
             raise ValueError(f"Invalid violation type: {violation_type}")
 
+        # Track-based deduplication
+        track_id = violation_data.get('track_id')
+        current_time = time.time()
+        
+        if track_id is not None:
+            last_violation_time = self.active_violations.get(track_id, 0)
+            if current_time - last_violation_time < self.cooldown_seconds:
+                logger.info(f"Duplicate violation suppressed: track_id={track_id}")
+                return None
+                
+            # Log the time immediately to active violations to prevent race conditions or subsequent calls
+            self.active_violations[track_id] = current_time
+
         try:
             with sqlite3.connect(self.db_path) as conn:
                 cursor = conn.cursor()
@@ -106,19 +123,19 @@ class SQLiteHandler:
                         evidence_id, track_id, camera_id, evidence_hash
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ''', (
-                    violation_data.get('timestamp') or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'),  # Explicitly append timezone correctly for Cloud Dashboard parsing
                     violation_data.get('violation_type'),
                     violation_data.get('vehicle_type'),
                     violation_data.get('rider_helmet'),
                     violation_data.get('pillion_helmet'),
                     violation_data.get('snapshot_path'),
                     violation_data.get('evidence_id'),
-                    violation_data.get('track_id'),
+                    track_id,
                     violation_data.get('camera_id'),
                     violation_data.get('evidence_hash')
                 ))
                 conn.commit()
-                logger.info(f"Violation logged: {violation_data.get('violation_type')}")
+                logger.info(f"Violation logged: track_id={track_id} type={violation_data.get('violation_type')}")
                 return cursor.lastrowid
         except sqlite3.Error as e:
             logger.error(f"Failed to log violation: {e}")

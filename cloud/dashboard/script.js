@@ -19,6 +19,10 @@ function formatTimestamp(isoString) {
 // Format violation types for display
 function formatViolationDisplay(type) {
     if (!type) return 'Unknown';
+    if (type === 'no_helmet_pillion') return 'No Helmet Pillion';
+    if (type === 'no_helmet') return 'No Helmet';
+    if (type === 'signal_jump') return 'Signal Jump';
+
     return type.split('_').map(word =>
         word.charAt(0).toUpperCase() + word.slice(1).toLowerCase()
     ).join(' ');
@@ -106,8 +110,8 @@ async function fetchViolations() {
             violations = data.violations;
         }
 
-        // Sort by timestamp descending
-        violations.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+        // Sort by ID descending (most recently received first)
+        violations.sort((a, b) => b.id - a.id);
 
         // Update Charts
         updateCharts(violations);
@@ -144,7 +148,7 @@ async function fetchViolations() {
 
                 let evidenceHtml = '<span class="no-evidence">No Evidence</span>';
                 if (v.evidence_id) {
-                    evidenceHtml = `<button class="btn-evidence" onclick="window.open('${BASE_URL}/evidence/${v.evidence_id}', '_blank')">View Evidence</button>`;
+                    evidenceHtml = `<button class="btn-evidence" onclick="showEvidenceModal('${v.evidence_id}')">View Evidence</button>`;
                 }
 
                 tr.innerHTML = `
@@ -167,7 +171,7 @@ async function fetchViolations() {
 
             let evidenceHtml = '<span class="no-evidence">No Evidence</span>';
             if (v.evidence_id) {
-                evidenceHtml = `<button class="btn-evidence" onclick="window.open('${BASE_URL}/evidence/${v.evidence_id}', '_blank')">View Evidence</button>`;
+                evidenceHtml = `<button class="btn-evidence" onclick="showEvidenceModal('${v.evidence_id}')">View Evidence</button>`;
             }
 
             tr.innerHTML = `
@@ -209,10 +213,10 @@ function updateCharts(violations) {
         const vehType = v.vehicle_type || 'Unknown';
         vehicleCounts[vehType] = (vehicleCounts[vehType] || 0) + 1;
 
-        // Time count (group by minute)
-        if (v.timestamp) {
-            const date = new Date(v.timestamp);
-            const timeKey = `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
+        // Time count (group by day and hour)
+        if (v.received_at || v.timestamp) {
+            const date = new Date(v.received_at || v.timestamp);
+            const timeKey = `${date.getFullYear()}-${(date.getMonth() + 1).toString().padStart(2, '0')}-${date.getDate().toString().padStart(2, '0')} ${date.getHours().toString().padStart(2, '0')}:00`;
             timeCounts[timeKey] = (timeCounts[timeKey] || 0) + 1;
         }
     });
@@ -297,8 +301,17 @@ function renderTimeChart(data) {
     const ctx = document.getElementById('time-line-chart').getContext('2d');
 
     // Sort time keys
-    const labels = Object.keys(data).sort();
-    const values = labels.map(key => data[key]);
+    const rawLabels = Object.keys(data).sort();
+    const values = rawLabels.map(key => data[key]);
+
+    // Format visual labels to MM/DD HH:MM
+    const labels = rawLabels.map(key => {
+        const [datePart, timePart] = key.split(' ');
+        if (!datePart || !timePart) return key;
+        const parts = datePart.split('-');
+        if (parts.length === 3) return `${parts[1]}/${parts[2]} ${timePart}`;
+        return key;
+    });
 
     if (timeChart) {
         timeChart.data.labels = labels;
@@ -339,6 +352,32 @@ function updateDashboard() {
     fetchSystemStatus();
     fetchStats();
     fetchViolations();
+}
+
+// Evidence modal
+function showEvidenceModal(evidenceId) {
+    const modal = document.getElementById('evidence-modal');
+    const img = document.getElementById('evidence-img');
+    if (modal && img) {
+        img.src = `${BASE_URL}/evidence/${evidenceId}`;
+        modal.style.display = 'block';
+    }
+}
+
+function closeEvidenceModal() {
+    const modal = document.getElementById('evidence-modal');
+    if (modal) {
+        modal.style.display = 'none';
+        document.getElementById('evidence-img').src = '';
+    }
+}
+
+// Close modal when clicking outside
+window.onclick = function (event) {
+    const modal = document.getElementById('evidence-modal');
+    if (event.target === modal) {
+        closeEvidenceModal();
+    }
 }
 
 // Initial fetch

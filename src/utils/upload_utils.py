@@ -9,14 +9,14 @@ logger = setup_logger(__name__)
 # In a real system, this might be read from config.py
 CLOUD_API_URL = "http://127.0.0.1:8000/upload-evidence"
 
-def upload_evidence_background(evidence_id, file_path, edge_id):
+def upload_evidence_background(evidence_id, file_path, edge_id, evidence_hash):
     """
     Trigger the background thread to upload evidence to the cloud.
     """
-    thread = threading.Thread(target=_upload_and_delete, args=(evidence_id, file_path, edge_id), daemon=True)
+    thread = threading.Thread(target=_upload_and_delete, args=(evidence_id, file_path, edge_id, evidence_hash), daemon=True)
     thread.start()
 
-def _upload_and_delete(evidence_id, file_path, edge_id):
+def _upload_and_delete(evidence_id, file_path, edge_id, evidence_hash):
     """
     Uploads the evidence image to the cloud and deletes the local backup upon success.
     """
@@ -29,7 +29,7 @@ def _upload_and_delete(evidence_id, file_path, edge_id):
     try:
         with open(file_path, 'rb') as f:
             files = {'file': (f'{evidence_id}.jpg', f, 'image/jpeg')}
-            data = {'evidence_id': evidence_id, 'edge_id': edge_id}
+            data = {'evidence_id': evidence_id, 'edge_id': edge_id, 'evidence_hash': evidence_hash}
             
             response = requests.post(CLOUD_API_URL, files=files, data=data, timeout=10)
             

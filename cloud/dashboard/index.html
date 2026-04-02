@@ -16,6 +16,7 @@
       <h1>TrafficSense Monitoring Dashboard</h1>
       <div id="status-banner" class="status-indicator">
         <span id="status-dot" class="dot"></span>
+
         <span id="status-text">Live Status</span>
       </div>
     </header>
@@ -77,6 +78,12 @@
         </div>
       </section>
     </main>
+  </div>
+  <div id="evidence-modal" class="modal">
+    <div class="modal-content">
+      <span class="close-btn" onclick="closeEvidenceModal()">&times;</span>
+      <img id="evidence-img" src="" alt="Violation Evidence" />
+    </div>
   </div>
   <script src="script.js"></script>
 </body>
